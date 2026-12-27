@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Time To Play — Corner Timer HUD</title>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: #070a14; /* Change to 'transparent' inside a TV overlay/PiP app */
+      color: #f3f6fc;
+      font-family: 'Rajdhani', system-ui, sans-serif;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* Compact floating pill pinned to the top-right corner */
+    .hud-pill {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(10, 15, 29, 0.86);
+      border: 1.5px solid #2bf597;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(8px);
+      transition: border-color 0.3s ease;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #2bf597;
+      box-shadow: 0 0 10px #2bf597;
+      flex-shrink: 0;
+    }
+    .info {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.05;
+    }
+    .station {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: #9fb0cc;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+    .timer {
+      font-family: 'Orbitron', monospace;
+      font-size: 1.35rem;
+      font-weight: 900;
+      color: #2bf597;
+      letter-spacing: 0.5px;
+    }
+    .hud-pill.overtime {
+      border-color: #ff3358;
+      animation: softPulse 1s infinite alternate;
+    }
+    .hud-pill.overtime .dot { background: #ff3358; box-shadow: 0 0 12px #ff3358; }
+    .hud-pill.overtime .timer { color: #ff3358; }
+    .hud-pill.warn { border-color: #ffb02e; }
+    .hud-pill.warn .dot { background: #ffb02e; box-shadow: 0 0 10px #ffb02e; }
+    .hud-pill.warn .timer { color: #ffb02e; }
+    .hud-pill.free { border-color: #3ba0ff; opacity: 0.78; }
+    .hud-pill.free .dot { background: #3ba0ff; box-shadow: 0 0 10px #3ba0ff; }
+    .hud-pill.free .timer { color: #3ba0ff; font-size: 1rem; }
+
+    @keyframes softPulse {
+      from { box-shadow: 0 0 10px rgba(255, 51, 88, 0.35); }
+      to   { box-shadow: 0 0 24px rgba(255, 51, 88, 0.85); }
+    }
+  </style>
+</head>
+<body>
+  <div class="hud-pill free" id="hud">
+    <span class="dot"></span>
+    <div class="info">
+      <span class="station" id="hud-station">PS5 - UNIT 1</span>
+      <span class="timer" id="hud-timer">VACANT</span>
+    </div>
+  </div>
+
+  <script>
+    // Pass ?tv=ST6 in the URL (ST1..ST7) and #db=...&key=... once to pair
+    const params = new URLSearchParams(location.search);
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const stationId = (params.get("tv") || "ST6").trim().toUpperCase();
+
+    const STORE_KEY = "ttp_tv_cloud_cfg";
+    if (hash.get("db") && hash.get("key")) {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        db: decodeURIComponent(hash.get("db")).replace(/\/+$/, ""),
+        key: decodeURIComponent(hash.get("key"))
+      }));
+      try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+    }
+
+    let cfg = null;
+    try { cfg = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) {}
+
+    let station = null;
+
+    function fmt(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      const h = sec / 3600 | 0;
+      const m = (sec % 3600) / 60 | 0;
+      const s = sec % 60;
+      return h > 0
+        ? [h, m, s].map(v => String(v).padStart(2, "0")).join(":")
+        : [m, s].map(v => String(v).padStart(2, "0")).join(":");
+    }
+
+    function render() {
+      const hud = document.getElementById("hud");
+      const nameEl = document.getElementById("hud-station");
+      const timerEl = document.getElementById("hud-timer");
+      hud.className = "hud-pill";
+
+      if (!station) {
+        nameEl.innerText = stationId;
+        timerEl.innerText = "WAIT";
+        hud.classList.add("free");
+        return;
+      }
+
+      nameEl.innerText = station.name || stationId;
+
+      if (!station.active || !station.startTime) {
+        timerEl.innerText = "FREE";
+        hud.classList.add("free");
+        return;
+      }
+
+      const elapsed = Math.floor((Date.now() - station.startTime) / 1000);
+      if (station.durationMins > 0) {
+        const total = station.durationMins * 60;
+        const rem = total - elapsed;
+        if (rem <= 0) {
+          timerEl.innerText = "+" + fmt(-rem);
+          hud.classList.add("overtime");
+        } else {
+          timerEl.innerText = fmt(rem);
+          if (rem / total <= 0.2) hud.classList.add("warn");
+        }
+      } else {
+        timerEl.innerText = fmt(elapsed);
+      }
+    }
+
+    async function pull() {
+      if (!cfg || !cfg.db || !cfg.key) return;
+      try {
+        const url = `${cfg.db}/shops/${encodeURIComponent(cfg.key)}/stations.json`;
+        const r = await fetch(url, { cache: "no-store" });
+        if (!r.ok) return;
+        const data = await r.json();
+        const list = Array.isArray(data) ? data : Object.values(data || {});
+        station = list.find(s => s && s.id === stationId) || null;
+        render();
+      } catch (e) {}
+    }
+
+    setInterval(render, 1000);
+    setInterval(pull, 3000);
+    pull();
+    render();
+  </script>
+</body>
+</html>
